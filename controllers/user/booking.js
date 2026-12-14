@@ -47,9 +47,17 @@ export const seatSelection = async (req, res) => {
     const { selectedSeatNumbers, name, email, mobile, total } = req.body
     // console.log(objectId, "\n", selectedSeatNumbers, "\n", name, "\n", email, "\n", mobile, "\n", total);
 
+    if (!Array.isArray(selectedSeatNumbers) || selectedSeatNumbers.length === 0) {
+      return res.status(400).json({ message: 'Please select at least one seat' });
+    }
+
     const indexes = selectedSeatNumbers.map(num => parseInt(num.slice(1), 10));
-    const response = await BOOKING.findByIdAndUpdate(
-      objectId,
+
+    // Atomic check-and-book: the update only matches if NONE of the selected seats
+    // are already booked, so two users booking the same seat at the same time
+    // cannot both succeed (MongoDB applies a single-document update atomically).
+    const response = await BOOKING.findOneAndUpdate(
+      { _id: objectId, totalSeats: { $nin: indexes } },
       {
         $push: {
           bookingDetails: {
@@ -67,24 +75,29 @@ export const seatSelection = async (req, res) => {
       },
       { new: true }
     );
-    
-    console.log(response.bookingDetails[response.bookingDetails.length - 1]);
-    const BookingId=response.bookingDetails[response.bookingDetails.length - 1]._id
-    console.log("Booking Id IS",BookingId);
-   
-    let ticketSendResponse=await ticketSend(req.body.mobile,BookingId)
-    if(ticketSendResponse.message){
+
+    if (!response) {
+      const show = await BOOKING.exists({ _id: objectId });
+      if (!show) {
+        return res.status(404).json({ message: 'Booking Not Completed' });
+      }
+      return res.status(409).json({ message: 'Sorry, one or more selected seats were just booked. Please choose other seats.' });
+    }
+
+    const newBooking = response.bookingDetails[response.bookingDetails.length - 1];
+    console.log("Booking Id IS", newBooking._id);
+
+    let ticketSendResponse = await ticketSend(req.body.mobile, newBooking._id)
+    if (ticketSendResponse.message) {
       console.log(ticketSendResponse.message);
-    }else{
+    } else {
       console.log("failed to send ticket id to mobile");
     }
-    if (response) {
-      res.status(200).json({ message: 'Booking Completed Successfully', details: response.bookingDetails[response.bookingDetails.length - 1] });
-    } else {
-      res.status(404).json({ message: 'Booking Not Completed' });
-    }
+
+    res.status(200).json({ message: 'Booking Completed Successfully', details: newBooking });
   } catch (error) {
     console.error(error);
+    res.status(500).json({ message: 'Internal server error' });
   }
 }
 
